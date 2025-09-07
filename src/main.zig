@@ -1,10 +1,12 @@
 const std = @import("std");
 
-fn maxAnagramCount(
-    allocator: std.mem.Allocator,
-    table: *std.AutoHashMapUnmanaged(u64, u16),
-    contents: []const u8,
-) !u16 {
+fn maxAnagramCount(allocator: std.mem.Allocator, path: []const u8) !u16 {
+    const contents = try std.fs.cwd().readFileAlloc(allocator, path, std.math.maxInt(usize));
+    defer allocator.free(contents);
+
+    var table = std.AutoHashMapUnmanaged(u64, u16).empty;
+    defer table.deinit(allocator);
+
     var max: u16 = 0;
 
     var start: usize = 0;
@@ -40,11 +42,8 @@ fn maxAnagramCount(
     return max;
 }
 
-inline fn readContents(allocator: std.mem.Allocator, stderr: *std.Io.Writer, path: []const u8) ![]u8 {
-    return std.fs.cwd().readFileAlloc(allocator, path, std.math.maxInt(usize)) catch |err| {
-        try stderr.print("error: error accesssing file ({}) - {s}\n", .{ err, path });
-        return error.Exit;
-    };
+fn maxAnagramWrapper(allocator: std.mem.Allocator, path: []const u8, result: *anyerror!u16) void {
+    result.* = maxAnagramCount(allocator, path);
 }
 
 fn app(allocator: std.mem.Allocator, stdout: *std.Io.Writer, stderr: *std.Io.Writer) !void {
@@ -60,18 +59,16 @@ fn app(allocator: std.mem.Allocator, stdout: *std.Io.Writer, stderr: *std.Io.Wri
     const a_path = args_alloc[1];
     const b_path = args_alloc[2];
 
-    const a_contents = try readContents(allocator, stderr, a_path);
-    defer allocator.free(a_contents);
+    // a runs on thread, b runs normally
+    var a_result: anyerror!u16 = error.NotComputed;
+    var b_result: anyerror!u16 = error.NotComputed;
 
-    const b_contents = try readContents(allocator, stderr, b_path);
-    defer allocator.free(b_contents);
+    var a_thread = try std.Thread.spawn(.{}, maxAnagramWrapper, .{ allocator, a_path, &a_result });
+    maxAnagramWrapper(allocator, b_path, &b_result);
+    a_thread.join();
 
-    var table = std.AutoHashMapUnmanaged(u64, u16).empty;
-    defer table.deinit(allocator);
-
-    const a_max = try maxAnagramCount(allocator, &table, a_contents);
-    table.clearRetainingCapacity();
-    const b_max = try maxAnagramCount(allocator, &table, b_contents);
+    const a_max = try a_result;
+    const b_max = try b_result;
 
     if (a_max == b_max) {
         try stdout.print("result: both are equally anagramming anagrams ({d})\n", .{a_max});
